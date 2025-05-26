@@ -10,41 +10,38 @@ import { Button } from "@/components/ui/button";
 import * as faceapi from 'face-api.js';
 
 // Importações para Firebase
-import { initializeApp, getApps, getApp } from 'firebase/app'; // getApps e getApp para checagem mais robusta
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp } from 'firebase/firestore';
 
 // --- ATENÇÃO: SUBSTITUA COM SUAS CREDENCIAIS REAIS DO FIREBASE! ---
+// Certifique-se de que esses valores NÃO são os placeholders "YOUR_ACTUAL_API_KEY" etc.
 const firebaseConfig = {
-  apiKey: "YOUR_ACTUAL_API_KEY",
-  authDomain: "YOUR_ACTUAL_AUTH_DOMAIN",
-  projectId: "YOUR_ACTUAL_PROJECT_ID",
-  storageBucket: "YOUR_ACTUAL_STORAGE_BUCKET",
-  messagingSenderId: "YOUR_ACTUAL_MESSAGING_SENDER_ID",
-  appId: "YOUR_ACTUAL_APP_ID"
+  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "YOUR_ACTUAL_API_KEY", // Melhor prática para variáveis de ambiente
+  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "YOUR_ACTUAL_AUTH_DOMAIN",
+  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "YOUR_ACTUAL_PROJECT_ID",
+  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "YOUR_ACTUAL_STORAGE_BUCKET",
+  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "YOUR_ACTUAL_MESSAGING_SENDER_ID",
+  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "YOUR_ACTUAL_APP_ID"
 };
 
 // Inicialize o Firebase fora do componente para evitar reinicializações
-// Esta checagem evita o erro "Firebase: Firebase is already running" no Next.js (Hot Module Reloading)
-let app;
-if (!getApps().length) { // Se não há apps Firebase inicializados, inicialize
-  app = initializeApp(firebaseConfig);
+let appInstance;
+if (!getApps().length) {
+  appInstance = initializeApp(firebaseConfig);
 } else {
-  app = getApp(); // Caso contrário, use o app já inicializado
+  appInstance = getApp();
 }
-const db = getFirestore(app);
+const db = getFirestore(appInstance);
 
 
 export default function FaceDetectionDashboard() {
-  // Referências para o elemento de vídeo e o canvas
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Estados para seus indicadores
   const [totalDetections, setTotalDetections] = useState(0);
-  const [facesLastHour, setFacesLastHour] = useState("0"); // Renomeado para clareza
-  const [latestDetections, setLatestDetections] = useState<any[]>([]); // Para exibir as últimas detecções
+  const [facesLastHour, setFacesLastHour] = useState("0");
+  const [latestDetections, setLatestDetections] = useState<any[]>([]);
 
-  // PERGUNTAS e RESPOSTA no estado inicial
   const [technicalAnswers, setTechnicalAnswers] = useState<string>(`
     1. Que regra utilizou para calcular a distância aproximada do rosto até a câmera?
        RESPOSTA: Para estimar a distância, utilizei uma relação inversa entre a largura do bounding box do rosto detectado e uma largura de referência conhecida. A fórmula aplicada é: Distância Aproximada (metros) = (Largura_Rosto_Referencia_1m / Largura_BoundingBox_Pixels) * 1. O valor de 'Largura_Rosto_Referencia_1m' é um parâmetro empírico que deve ser calibrado para o ambiente específico e a câmera utilizada. Quanto maior a largura do rosto na tela (em pixels), mais próximo ele está.
@@ -64,6 +61,9 @@ export default function FaceDetectionDashboard() {
 
   // Este useEffect lida com a inicialização da câmera e a detecção de rostos
   useEffect(() => {
+    // ATENÇÃO: Verificação adicionada para garantir que o código só rode no browser
+    if (typeof window === 'undefined') return;
+
     async function setupFaceDetection() {
       // 1. Carregar Modelos do Face API
       try {
@@ -85,7 +85,7 @@ export default function FaceDetectionDashboard() {
           const stream = await navigator.mediaDevices.getUserMedia({ video: {} });
           videoRef.current.srcObject = stream;
           videoRef.current.onloadedmetadata = () => {
-            videoRef.current?.play(); // Começa a tocar o vídeo quando metadados estiverem carregados
+            videoRef.current?.play();
           };
           console.log("Câmera acessada com sucesso.");
         } catch (err) {
@@ -99,34 +99,28 @@ export default function FaceDetectionDashboard() {
       if (videoRef.current && canvasRef.current) {
         const video = videoRef.current;
         const canvas = canvasRef.current;
-        let displaySize = { width: video.videoWidth, height: video.videoHeight }; // Inicializa
+        let displaySize = { width: video.videoWidth, height: video.videoHeight };
 
-        // Ajustar as dimensões do canvas e iniciar o loop de detecção quando o vídeo começar a tocar
         video.addEventListener('play', () => {
-          // Atualiza displaySize com as dimensões renderizadas do vídeo
           displaySize = { width: video.clientWidth, height: video.clientHeight };
           faceapi.matchDimensions(canvas, displaySize);
 
-          // Configurações para a lógica de detecção de rostos
           const MIN_TIME_BETWEEN_SAME_FACE_DETECTIONS = 10 * 1000; // 10 segundos
           const KNOWN_FACES_CLEANUP_INTERVAL = 60 * 1000; // 1 minuto para limpar rostos antigos
           const knownFaces: { descriptor: Float32Array, lastSeen: number }[] = [];
-          const THRESHOLD_DISTANCE = 0.6; // Limiar para comparar faceDescriptors (ajuste conforme necessário)
+          const THRESHOLD_DISTANCE = 0.6; // Limiar para comparar faceDescriptors
 
           const detectionInterval = setInterval(async () => {
-            // Verifica se o vídeo está rodando e se há um stream antes de tentar detectar
             if (video.paused || video.ended || !video.srcObject) {
               console.log("Vídeo parado ou stream não disponível, pulando detecção.");
               return;
             }
-
-            // Garante que as dimensões do canvas estão corretas
             if (displaySize.width === 0 || displaySize.height === 0) {
               displaySize = { width: video.clientWidth, height: video.clientHeight };
               if(displaySize.width > 0 && displaySize.height > 0) {
                 faceapi.matchDimensions(canvas, displaySize);
               } else {
-                return; // Pula esta iteração se as dimensões ainda são 0
+                return;
               }
             }
 
@@ -134,28 +128,23 @@ export default function FaceDetectionDashboard() {
               .withFaceLandmarks()
               .withFaceExpressions()
               .withAgeAndGender()
-              .withFaceDescriptors(); // ESSENCIAL para o bônus de evitar contagens repetidas
+              .withFaceDescriptors();
 
             const resizedDetections = faceapi.resizeResults(detections, displaySize);
 
-            // Limpar o canvas antes de redesenhar
             canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
 
-            // Desenhar bounding boxes
             faceapi.draw.drawDetections(canvas, resizedDetections);
 
-            // Processar cada detecção para informações e persistência
+            const currentTime = Date.now(); // Pega o tempo atual uma vez por iteração
+
             resizedDetections.forEach(detection => {
               const box = detection.detection.box;
               const { x, y, width, height } = box;
 
-              // --- PERGUNTA 1: REGRA PARA CALCULAR A DISTÂNCIA APROXIMADA ---
-              // Exemplo simples: A distância é inversamente proporcional à largura do rosto na tela.
-              // Este é um valor empírico e precisa de calibração para seu ambiente/câmera.
-              const REFERENCE_FACE_WIDTH_AT_1_METER = 100; // Exemplo: Largura em pixels de um rosto a 1 metro de distância. AJUSTE ISSO!
-              let approximateDistance = (REFERENCE_FACE_WIDTH_AT_1_METER / width) * 1; // Distância em metros
+              const REFERENCE_FACE_WIDTH_AT_1_METER = 100;
+              let approximateDistance = (REFERENCE_FACE_WIDTH_AT_1_METER / width) * 1;
 
-              // Desenhar informações do rosto no canvas
               const ctx = canvas.getContext('2d');
               if (ctx) {
                 ctx.fillStyle = 'white';
@@ -167,18 +156,15 @@ export default function FaceDetectionDashboard() {
                 ctx.fillText(`Humor: ${expressions}`, x + width + 5, y + 80);
               }
 
-              // --- BÔNUS + PERGUNTA 3: LÓGICA PARA EVITAR CONTAS REPETIDAS ---
-              // E --- PERGUNTA 2: TRIGGER OU REGRA PARA SALVAR NO FIREBASE ---
+              // ATENÇÃO: A lógica para salvar no Firebase e o bônus de contagem repetida estão aqui
               let isNewFace = true;
               let foundKnownFaceIndex = -1;
 
-              // Se o descritor facial não está disponível, não podemos rastrear
               if (!detection.descriptor) {
                 console.warn("Descritor facial não disponível para detecção, pulando rastreamento de rosto.");
-                return; // Pula este rosto se não tem descritor
+                return;
               }
 
-              // Tenta encontrar um rosto similar entre os já conhecidos
               for (let i = 0; i < knownFaces.length; i++) {
                 const knownFace = knownFaces[i];
                 const distance = faceapi.euclideanDistance(knownFace.descriptor, detection.descriptor);
@@ -189,51 +175,52 @@ export default function FaceDetectionDashboard() {
                 }
               }
 
-              const currentTime = Date.now();
-
               if (isNewFace) {
-                // É um rosto completamente novo, adicione-o e salve no Firebase
                 knownFaces.push({ descriptor: detection.descriptor, lastSeen: currentTime });
-                console.log("Novo rosto detectado e salvo no Firebase.");
-                // Salvar no Firebase (PERGUNTA 2: TRIGGER)
+                console.log("Novo rosto detectado. Tentando salvar no Firebase...");
                 addDoc(collection(db, "detections"), {
-                  timestamp: serverTimestamp(), // Use serverTimestamp para consistência
+                  timestamp: serverTimestamp(),
                   distance: approximateDistance,
                   gender: detection.gender,
                   age: detection.age,
-                  expressions: detection.expressions, // Salva todos os scores de humor
-                  // descriptor: Array.from(detection.descriptor) // Opcional: Salvar descritor se precisar de re-identificação a longo prazo
-                }).catch(error => console.error("Erro ao salvar nova detecção no Firebase:", error));
+                  expressions: detection.expressions,
+                }).then(() => {
+                  console.log("Detecção salva com sucesso no Firebase.");
+                }).catch(error => {
+                  console.error("Erro ao salvar nova detecção no Firebase:", error);
+                  // ATENÇÃO: Verifique o console do navegador e os logs do Firebase para erros aqui!
+                });
               } else if (foundKnownFaceIndex !== -1) {
-                // É um rosto conhecido. Verifique o tempo desde a última detecção.
                 const lastSeenTime = knownFaces[foundKnownFaceIndex].lastSeen;
                 if (currentTime - lastSeenTime > MIN_TIME_BETWEEN_SAME_FACE_DETECTIONS) {
-                  // Passou tempo suficiente, contabilize novamente e atualize o timestamp (PERGUNTA 2: TRIGGER)
                   knownFaces[foundKnownFaceIndex].lastSeen = currentTime;
-                  console.log("Rosto conhecido re-detectado e salvo no Firebase.");
+                  console.log("Rosto conhecido re-detectado. Tentando salvar no Firebase...");
                   addDoc(collection(db, "detections"), {
                     timestamp: serverTimestamp(),
                     distance: approximateDistance,
                     gender: detection.gender,
                     age: detection.age,
                     expressions: detection.expressions,
-                  }).catch(error => console.error("Erro ao salvar re-detecção no Firebase:", error));
+                  }).then(() => {
+                    console.log("Re-detecção salva com sucesso no Firebase.");
+                  }).catch(error => {
+                    console.error("Erro ao salvar re-detecção no Firebase:", error);
+                    // ATENÇÃO: Verifique o console do navegador e os logs do Firebase para erros aqui!
+                  });
                 }
-                // Se não passou tempo suficiente, simplesmente não faz nada (não contabiliza repetidamente)
               }
             });
 
-            // Limpeza de rostos antigos da lista 'knownFaces' para não sobrecarregar a memória
-            for (let i = knownFaces.length - 1; i >= 0; i--) { // Itera de trás para frente para evitar problemas com splice
+            // Limpeza de rostos antigos da lista 'knownFaces'
+            for (let i = knownFaces.length - 1; i >= 0; i--) {
                 if (currentTime - knownFaces[i].lastSeen > KNOWN_FACES_CLEANUP_INTERVAL) {
                     knownFaces.splice(i, 1);
                     console.log("Rosto antigo removido da lista de conhecidos.");
                 }
             }
 
-          }, 200); // Aumentei um pouco o intervalo para dar mais tempo para o processamento
+          }, 200);
 
-          // Retorna uma função de limpeza para o intervalo de detecção
           return () => clearInterval(detectionInterval);
         });
       }
@@ -241,60 +228,64 @@ export default function FaceDetectionDashboard() {
 
     setupFaceDetection();
 
-    // Função de limpeza principal do useEffect para parar a câmera
     return () => {
       if (videoRef.current && videoRef.current.srcObject) {
         (videoRef.current.srcObject as MediaStream).getTracks().forEach(track => track.stop());
-        videoRef.current.srcObject = null; // Libera o objeto stream
+        videoRef.current.srcObject = null;
         console.log("Câmera e detecção paradas.");
       }
     };
-  }, []); // O array vazio garante que este useEffect rode apenas uma vez ao montar
+  }, []);
 
 
   // Este useEffect lida com a escuta em tempo real do Firebase Firestore
   useEffect(() => {
-    // Verifica se o db está inicializado e se as credenciais foram preenchidas
-    if (!db || !firebaseConfig.apiKey || firebaseConfig.apiKey === "YOUR_ACTUAL_API_KEY") {
+    // ATENÇÃO: Verificação de credenciais e db
+    // Se as credenciais ainda são placeholders, não tente iniciar o listener
+    const isFirebaseConfigured = firebaseConfig.apiKey !== "YOUR_ACTUAL_API_KEY" && !!firebaseConfig.apiKey;
+
+    if (!db || !isFirebaseConfigured) {
         console.warn("Configuração do Firebase não preenchida. O listener do Firestore não será iniciado.");
-        if(firebaseConfig.apiKey === "YOUR_ACTUAL_API_KEY"){
-            // Mostra um alerta se ainda estiver usando os placeholders
+        if(!isFirebaseConfigured){
             alert("ATENÇÃO: Configure suas credenciais do Firebase em page.tsx para que o contador e o salvamento de dados funcionem!");
         }
         return;
     }
 
     console.log("Configurando listener do Firebase...");
-    // Consulta para as detecções, ordenadas pela mais recente
     const q = query(collection(db, "detections"), orderBy("timestamp", "desc"));
 
-    // onSnapshot para ouvir em tempo real
     const unsubscribe = onSnapshot(q, (querySnapshot) => {
       const fetchedDetections: any[] = [];
       querySnapshot.forEach((doc) => {
         const data = doc.data();
         fetchedDetections.push({
-          id: doc.id, // Adicione o ID do documento para a key do React
+          id: doc.id,
           ...data,
-          // Converte o timestamp do Firebase para um formato de hora legível
+          // CORREÇÃO: Passar o objeto Timestamp diretamente para o Date, depois formatar
           timestamp: data.timestamp ? new Date(data.timestamp.toDate()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'N/A'
         });
       });
 
       console.log("Dados do Firebase atualizados:", fetchedDetections);
 
+      // Atualiza o total de detecções
       setTotalDetections(fetchedDetections.length);
-      // Pega as últimas 5 detecções para exibir na lista
       setLatestDetections(fetchedDetections.slice(0, 5));
 
-      // Lógica para "Rostos na Última Hora" (mais precisa com base no timestamp real do Firebase)
+      // Lógica para "Rostos na Última Hora"
       if (fetchedDetections.length > 0) {
         const now = Date.now();
-        const oneHourAgo = now - (60 * 60 * 1000); // 1 hora atrás em milissegundos
+        const oneHourAgo = now - (60 * 60 * 1000);
 
         const detectionsInLastHour = fetchedDetections.filter(d => {
-            // Garante que o timestamp do Firebase é um objeto Timestamp antes de chamar toDate()
-            return d.timestamp && new Date(d.timestamp).getTime() > oneHourAgo;
+            // CORREÇÃO: Acessar o timestamp original do documento antes de toDate()
+            // e garantir que é um objeto Timestamp do Firebase
+            const firestoreTimestamp = doc.data().timestamp; // Pega o timestamp do doc atual
+            if (firestoreTimestamp && typeof firestoreTimestamp.toDate === 'function') {
+                return firestoreTimestamp.toDate().getTime() > oneHourAgo;
+            }
+            return false;
         }).length;
         setFacesLastHour(detectionsInLastHour.toString());
       } else {
@@ -306,17 +297,15 @@ export default function FaceDetectionDashboard() {
       alert(`Erro ao conectar com o Firebase Firestore: ${error.message}. Verifique suas credenciais e regras de segurança do Firestore.`);
     });
 
-    // Função de limpeza que será chamada quando o componente for desmontado
     return () => unsubscribe();
-  }, []); // O array de dependências está vazio, pois 'db' é uma constante global
+  }, [db]); // CORREÇÃO: Adicione 'db' como dependência para garantir que o listener seja reconfigurado se 'db' mudar (embora improvável com a inicialização global)
 
 
   return (
     <div className="min-h-screen bg-black text-white p-6">
-      {/* ATUALIZAÇÃO: Invertendo a ordem das colunas e suas larguras para Câmera à esquerda e Dashboard à direita */}
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_400px] gap-8">
 
-        {/* Câmera e Detecções em Tempo Real (agora na primeira coluna para layout lg) */}
+        {/* Câmera e Detecções em Tempo Real */}
         <div className="space-y-8">
           <h2 className="text-2xl font-mono">Câmera e Detecções em Tempo Real</h2>
           <div className="relative w-full aspect-video bg-gray-900 rounded-lg flex items-center justify-center overflow-hidden">
@@ -324,23 +313,21 @@ export default function FaceDetectionDashboard() {
               ref={videoRef}
               autoPlay
               muted
-              playsInline // Importante para dispositivos móveis
+              playsInline
               width="100%"
               height="100%"
-              style={{ objectFit: "contain", transform: "scaleX(-1)" }} // Espelha o vídeo para que pareça um espelho
+              style={{ objectFit: "contain", transform: "scaleX(-1)" }}
               className="absolute inset-0 z-10 rounded-lg"
             />
             <canvas
               ref={canvasRef}
               className="absolute inset-0 z-20 rounded-lg"
             />
-            {/* Mensagem de fallback se a câmera não carregar */}
             {!videoRef.current?.srcObject && (
               <p className="text-gray-500 z-0">Aguardando acesso à webcam...</p>
             )}
           </div>
 
-          {/* Placeholder para outros gráficos ou informações de detecção se necessário */}
           <section className="bg-gray-900 rounded-xl p-6">
             <h2 className="text-2xl font-mono mb-4">Gráficos de Fluxo (Placeholder)</h2>
             <div className="h-64 flex items-center justify-center text-gray-500">
@@ -349,11 +336,9 @@ export default function FaceDetectionDashboard() {
           </section>
         </div>
 
-        {/* Dashboard Info (Indicadores, Respostas Técnicas) - agora na segunda coluna para layout lg */}
+        {/* Dashboard Info (Indicadores, Respostas Técnicas) */}
         <div className="space-y-8">
-          {/* Header da Dashboard */}
           <div className="flex items-center gap-4">
-            {/* Você pode substituir esta imagem por um ícone mais relevante para dashboard de reconhecimento facial */}
             <Image src="/face-scan-square.svg" alt="Dashboard Icon" width={60} height={60} className="rounded-full" />
             <div>
               <h1 className="text-2xl font-mono">FACE FLOW DASHBOARD</h1>
@@ -361,7 +346,6 @@ export default function FaceDetectionDashboard() {
             </div>
           </div>
 
-          {/* Área de Indicadores Analíticos */}
           <div className="space-y-6">
             <h2 className="text-xl font-mono text-gray-200">Indicadores Analíticos</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -373,25 +357,13 @@ export default function FaceDetectionDashboard() {
                 <p className="text-gray-400 text-sm">Rostos na Última Hora</p>
                 <h3 className="text-3xl font-bold">{facesLastHour}</h3>
               </div>
-              {/* Adicione mais indicadores aqui, como idade média, humor predominante */}
-              {/* Você precisará processar os `latestDetections` para obter esses dados */}
-              {/* <div className="bg-gray-900 rounded-lg p-4">
-                <p className="text-gray-400 text-sm">Idade Média</p>
-                <h3 className="text-3xl font-bold">~30</h3>
-              </div>
-              <div className="bg-gray-900 rounded-lg p-4">
-                <p className="text-gray-400 text-sm">Humor Predominante</p>
-                <h3 className="text-3xl font-bold">Feliz 😊</h3>
-              </div> */}
             </div>
 
-            {/* Últimas Detecções */}
             <div className="bg-gray-900 rounded-lg p-4">
               <h3 className="text-xl font-mono mb-2">Últimas Detecções</h3>
               <ul className="text-gray-400 text-sm space-y-1 max-h-60 overflow-y-auto">
                 {latestDetections.length > 0 ? (
                   latestDetections.map((detection) => (
-                    // Usando detection.id para a key, garantindo unicidade se o Firebase gerar ID
                     <li key={detection.id} className="flex items-center justify-between">
                       <span>
                         {detection.timestamp} - Dist: {detection.distance?.toFixed(2)}m
@@ -412,7 +384,6 @@ export default function FaceDetectionDashboard() {
             </div>
           </div>
 
-          {/* Campo para Respostas Técnicas */}
           <section className="bg-gray-900 rounded-xl p-6">
             <h2 className="text-2xl font-mono mb-4">Respostas Técnicas</h2>
             <div className="bg-gray-800 p-4 rounded-md min-h-[250px] text-gray-300 whitespace-pre-wrap overflow-y-auto">
@@ -420,12 +391,9 @@ export default function FaceDetectionDashboard() {
             </div>
           </section>
 
-          {/* Social Links e Copyright */}
-          {/* Adicione mt-auto para empurrar para o final da coluna se ela for maior */}
           <div className="space-y-4 mt-auto">
             <div className="flex gap-4">
               <Button variant="ghost" size="icon" asChild>
-                {/* Use legacyBehavior para Link com filhos que não são <a> */}
                 <Link href="#" legacyBehavior><a><Twitter className="w-5 h-5" /></a></Link>
               </Button>
               <Button variant="ghost" size="icon" asChild>
