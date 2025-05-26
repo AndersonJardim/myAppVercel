@@ -34,18 +34,3 @@ export const requestToken = async () => {
     console.log(err)
   }
 }
-
-export const onMessageListener = () => 
-  new Promise((resolve) => {
-    onMessage(messaging, (payload) =>{
-      console.log("Notificação em primeiro plano - Payload", payload.notification);
-      const notificationTitle = payload.notification.title;
-      const notificationOptions = {
-        body: payload.notification.body,
-      };
-      new Notification(notificationTitle, notificationOptions);
-      //self.registration.showNotification(notificationTitle, notificationOptions);
-      resolve(payload);
-    })
-  }
-)
